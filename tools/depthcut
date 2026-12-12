@@ -7,8 +7,8 @@
 
 For each IMAGE writes, into the output folder:
   <name>~<N>.jpg       the picture, resized to at most --width
-  <name>~<N>.sky.jpg   far layer: the same picture with the foreground's rim painted out
-  <name>~<N>.fg.png    near layer: the picture with everything far away (sky) transparent
+  <name>~<N>.depth.png depth map (white = near), which the plugin's parallax shader slides pixels by
+  <name>~<N>.fg.png    the near part: the picture with everything far away (sky) transparent
 N is where the skyline sits (percent from the top). Colours the plugin needs go to auto.ini.
 A threshold given with -t is remembered for that picture.
 """
@@ -88,17 +88,11 @@ def main():
         band = m[:, int(w * 0.35):int(w * 0.65)] > 0.5
         tops = np.where(band.any(axis=0), band.argmax(axis=0), rgb.shape[0])
         sky = round(100 * float(np.percentile(tops, 5)) / rgb.shape[0])
-        # Far layer: the picture with the foreground's rim painted out, so the sky can slide
-        # behind the cut-out without a ghost of the landscape peeking past its edge.
+        # Depth map for the parallax shader: sky pinned to 0, softened so edges slide, not tear
         h, w = rgb.shape[:2]
-        s = min(1.0, 1600 / w)
-        small = cv2.resize(rgb, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
-        fgm = (cv2.resize(m, (small.shape[1], small.shape[0])) > 0.1).astype(np.uint8)
-        k = max(9, small.shape[1] // 45) | 1
-        rim = cv2.dilate(fgm, np.ones((5, 5), np.uint8)) & ~cv2.erode(fgm, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
-        filled = cv2.inpaint(small, rim * 255, 4, cv2.INPAINT_TELEA)
-        rim_up = cv2.GaussianBlur(cv2.resize(rim.astype(np.float32), (w, h)), (0, 0), 3)[..., None]
-        skyimg = (cv2.resize(filled, (w, h), interpolation=cv2.INTER_CUBIC) * rim_up + rgb * (1 - rim_up)).astype(np.uint8)
+        dm = np.clip((d - t) / max(1e-6, 1 - t), 0, 1)
+        dm = cv2.resize(dm, (1280, round(1280 * h / w)), interpolation=cv2.INTER_AREA)
+        dm = cv2.GaussianBlur(dm, (0, 0), 3)
 
         # Measured for the plugin (auto.ini): haze = sky colour low down, sky = sky brightness 0..1
         lin = (rgb.astype(np.float32) / 255) ** 2.2
@@ -114,10 +108,10 @@ def main():
         for old in a.out.glob(f"{stem}~*"):
             old.unlink()
         im.save(a.out / f"{stem}~{sky}.jpg", quality=92)
-        Image.fromarray(skyimg).save(a.out / f"{stem}~{sky}.sky.jpg", quality=92)
+        Image.fromarray((dm * 255).astype(np.uint8)).save(a.out / f"{stem}~{sky}.depth.png")
         Image.fromarray(np.dstack([rgb, (m * 255).astype(np.uint8)]), "RGBA").save(a.out / f"{stem}~{sky}.fg.png")
         if a.debug:
-            Image.fromarray((d * 255).astype(np.uint8)).save(a.out / f"{stem}~{sky}.depth.png")
+            Image.fromarray((d * 255).astype(np.uint8)).save(a.out / f"{stem}~{sky}.rawdepth.png")
         print(f"{stem}: threshold {t:.3f}, foreground {100 * m.mean():.0f}%, skyline at {sky}%, "
               f"sky brightness {sky_l:.2f}, haze #{hexc(haze)}")
 

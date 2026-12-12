@@ -1,10 +1,14 @@
-// Depth wallpaper scene. Each picture is two layers cut apart by depthcut:
-//   <name>~NN.sky.jpg  the far layer (sky, with the foreground's edge painted out)
-//   <name>~NN.fg.png   the near layer (everything that is not sky)
-// Between and around them, from back to front:
-//   sky (drifts) -> lightning -> horizon haze -> far fog -> far rain/snow -> foreground (drifts the
-//   other way) -> ground mist -> near rain/snow -> time-of-day grade
+// Depth wallpaper scene. depthcut gives each picture a depth map (how near every pixel is) and a
+// cut-out of everything that is not sky:
+//   <name>~NN.jpg        the picture
+//   <name>~NN.depth.png  depth map: white = near, black = far
+//   <name>~NN.fg.png     the near part only, sky transparent
+// A shader slides every pixel sideways in proportion to its depth while the camera slowly orbits
+// and leans toward the pointer, so near ground moves a lot, cliffs a little, sky hardly at all.
+// The weather is drawn between two passes of that picture: whole picture -> lightning -> haze ->
+// far fog -> far rain/snow -> near part again -> ground mist -> near rain/snow -> day/night light.
 // Pure QtQuick (no Plasma imports) so tools/preview and tools/depthclock-edit can run it outside Plasma.
+// Without a GPU (software rendering) the picture is shown flat.
 //
 // Per-picture settings live in <folder>/layouts.ini, one [group] per picture:
 //   pan   which part of a too-wide picture shows: 0 = left edge, 0.5 = centre, 1 = right edge
@@ -19,7 +23,8 @@ Item {
     property string folderPath: ""
     property int intervalMinutes: 15
     property string city: ""
-    property bool motion: true        // layers drift
+    property bool motion: true        // the view sways and follows the pointer
+    property int depthPercent: 100    // how far things slide: 0 = flat, 100 = normal, 200 = dramatic
     property bool weatherFx: true     // rain, snow, fog, storms from the real weather
     property bool dayNight: true      // dusk, night and dawn colour
 
@@ -28,7 +33,7 @@ Item {
     property int showIndex: -1        // >= 0 pins one picture
     property int demoCode: -1         // >= 0 overrides the weather code
     property real demoHour: -1        // >= 0 overrides the time of day
-    property real demoPhase: -1       // >= 0 freezes the drift at that second
+    property real demoPhase: -1       // >= 0 freezes the sway at that second
     readonly property int pictureCount: pictures.length
     signal quitRequested()
 
@@ -142,7 +147,7 @@ Item {
         const list = []
         for (let i = 0; i < files.count; i++) {
             const u = files.get(i, "fileUrl").toString()
-            if (!/\.sky\.jpe?g$/i.test(u)) list.push(u)
+            list.push(u)
         }
         pictures = list
         pick()
@@ -169,13 +174,22 @@ Item {
     }
     // Animation clock. Slow drift needs few frames; rain and snow need more.
     Timer {
-        readonly property bool busy: scene.rain > 0 || scene.snow > 0
-        interval: busy ? 33 : 66
+        interval: 33
         running: scene.motion && scene.demoPhase < 0 && scene.visible
         repeat: true
         onTriggered: scene.phase += interval / 1000
     }
     readonly property real t: demoPhase >= 0 ? demoPhase : phase
+
+    // ---------- camera: a slow orbit, plus a lean toward the pointer when it is over the desktop ----------
+    HoverHandler { id: pointer }
+    property real leanX: motion && pointer.hovered ? pointer.point.position.x / Math.max(1, width) * 2 - 1 : 0
+    property real leanY: motion && pointer.hovered ? pointer.point.position.y / Math.max(1, height) * 2 - 1 : 0
+    Behavior on leanX { SmoothedAnimation { velocity: 1.6; duration: 600 } }
+    Behavior on leanY { SmoothedAnimation { velocity: 1.6; duration: 600 } }
+    readonly property real camX: (motion ? 0.6 * Math.sin(t * 2 * Math.PI / 16) : 0) + leanX
+    readonly property real camY: (motion ? 0.3 * Math.sin(t * 2 * Math.PI / 23 + 1) : 0) + 0.6 * leanY
+    readonly property bool gpu: GraphicsInfo.api !== GraphicsInfo.Software
     function rnd(i, k) { const x = Math.sin(i * 127.1 + k * 311.7) * 43758.5453; return x - Math.floor(x) }
 
     Item { id: slides; anchors.fill: parent }
@@ -198,7 +212,7 @@ Item {
             clip: true
             property string src
             readonly property string stem: scene.stemOf(src)
-            readonly property bool ready: sky.status === Image.Ready && fg.status !== Image.Loading
+            readonly property bool ready: pic.status === Image.Ready && fg.status !== Image.Loading && depth.status !== Image.Loading
             onReadyChanged: if (ready) fadeIn.start()
 
             readonly property bool fx: scene.lay(stem, "fx", 1) === 1
@@ -209,15 +223,16 @@ Item {
             readonly property color hazeColor: scene.autoColor(stem, "haze", "#c8d2dc")
             readonly property real skyLum: scene.num(autos, stem, "sky", 0.6)
 
-            // picture geometry: cover the screen, 3% oversize so the layers have room to drift
-            readonly property real fit: sky.implicitWidth > 0 ? Math.max(width / sky.implicitWidth, height / sky.implicitHeight) * 1.03 : 1
-            readonly property real picW: sky.implicitWidth * fit
-            readonly property real picH: sky.implicitHeight * fit
+            // picture geometry: cover the screen, 8% oversize so sliding never shows an edge
+            readonly property real fit: pic.implicitWidth > 0 ? Math.max(width / pic.implicitWidth, height / pic.implicitHeight) * 1.08 : 1
+            readonly property real picW: pic.implicitWidth * fit
+            readonly property real picH: pic.implicitHeight * fit
             readonly property real picX: -(picW - width) * scene.lay(stem, "pan", 0.5)
             readonly property real picY: -(picH - height) / 2
-            // the two layers sway in opposite directions; the far one moves more
-            readonly property real swayX: scene.motion ? Math.sin(scene.t * 2 * Math.PI / 97) : 0
-            readonly property real swayY: scene.motion ? Math.sin(scene.t * 2 * Math.PI / 131 + 1) : 0
+            // camera offset in texture units; the nearest things slide about 2.5% of the screen width each way
+            readonly property point shift: Qt.point(scene.camX * 0.035 * scene.depthPercent / 100 * width / Math.max(1, picW),
+                                                    scene.camY * 0.035 * scene.depthPercent / 100 * width / Math.max(1, picH))
+            readonly property bool deep: scene.gpu && depth.status === Image.Ready
             readonly property real horizonY: picY + Math.max(0.2, skyline) * picH
 
             NumberAnimation {
@@ -277,16 +292,32 @@ Item {
                 }
             }
 
-            // --- far layer ---
-            Image {
-                id: sky
-                x: slide.picX + slide.swayX * slide.width * 0.006
-                y: slide.picY + slide.swayY * slide.height * 0.003
-                width: slide.picW; height: slide.picH
-                source: slide.src.replace(/\.jpe?g$/i, ".sky.jpg")
-                asynchronous: true
-                onStatusChanged: if (status === Image.Error && source != slide.src) source = slide.src
+            component Deep: ShaderEffect {
+                // one picture layer, slid per pixel by the depth map
+                property var source
+                property var depthMap: depth
+                property point shift: slide.shift
+                property real pivot: 0.3
+                x: slide.picX; y: slide.picY; width: slide.picW; height: slide.picH
+                visible: slide.deep
+                fragmentShader: "depth.frag.qsb"
             }
+            Image {
+                id: depth       // white = near, black = far
+                visible: false
+                source: slide.src.replace(/\.jpe?g$/i, ".depth.png")
+                asynchronous: true
+            }
+
+            // --- the whole picture ---
+            Image {
+                id: pic
+                x: slide.picX; y: slide.picY; width: slide.picW; height: slide.picH
+                visible: !slide.deep
+                source: slide.src
+                asynchronous: true
+            }
+            Deep { source: pic }
             // lightning lights the sky from behind, so the landscape turns to silhouette
             Rectangle {
                 id: flash
@@ -327,15 +358,15 @@ Item {
             }
             Precip { far: true }
 
-            // --- near layer ---
+            // --- the near part again, on top of the far weather ---
             Image {
                 id: fg
-                x: slide.picX - slide.swayX * slide.width * 0.0025
-                y: slide.picY - slide.swayY * slide.height * 0.0012
-                width: slide.picW; height: slide.picH
+                x: slide.picX; y: slide.picY; width: slide.picW; height: slide.picH
+                visible: !slide.deep
                 source: slide.src.replace(/\.jpe?g$/i, ".fg.png")
                 asynchronous: true
             }
+            Deep { source: fg }
             FogBand {
                 amount: Math.max(0, scene.fog - 0.15) * 0.6
                 speed: -11

@@ -8,6 +8,7 @@
     <entry name="Folder" type="String"><default></default></entry>
     <entry name="IntervalMinutes" type="Int"><default>15</default></entry>
     <entry name="City" type="String"><default></default></entry>
+    <entry name="DepthPercent" type="Int"><default>100</default></entry>
     <entry name="Motion" type="Bool"><default>true</default></entry>
     <entry name="WeatherFx" type="Bool"><default>true</default></entry>
     <entry name="DayNight" type="Bool"><default>true</default></entry>

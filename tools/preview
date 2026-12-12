@@ -20,7 +20,7 @@ view = QQuickView()
 view.setResizeMode(QQuickView.SizeRootObjectToView)
 view.setInitialProperties({"folderPath": str(folder), "showIndex": int(os.environ.get("INDEX", "0")),
                            "demoCode": int(os.environ.get("CODE", "-1")), "demoHour": float(os.environ.get("HOUR", "12")),
-                           "demoPhase": float(os.environ.get("PHASE", "24"))})
+                           "depthPercent": int(os.environ.get("DEPTH", "100")), "demoPhase": float(os.environ.get("PHASE", "24"))})
 view.setSource(QUrl.fromLocalFile(str(Path(__file__).resolve().parent.parent / "package/contents/ui/Scene.qml")))
 for e in view.errors():
     print(e.toString(), file=sys.stderr)

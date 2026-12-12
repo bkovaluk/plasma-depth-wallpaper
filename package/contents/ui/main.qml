@@ -9,6 +9,7 @@ WallpaperItem {
         intervalMinutes: root.configuration.IntervalMinutes
         city: root.configuration.City
         motion: root.configuration.Motion
+        depthPercent: root.configuration.DepthPercent
         weatherFx: root.configuration.WeatherFx
         dayNight: root.configuration.DayNight
     }
