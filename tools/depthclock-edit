@@ -1,0 +1,44 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11,<3.14"
+# dependencies = ["PySide6-Essentials"]
+# ///
+"""depthclock-edit: place the clock and weather for each picture, full screen.
+
+  drag     move the date block or the weather row
+  scroll   resize the block under the pointer
+  ← →      previous / next picture
+  L        light or dark date number        R  reset this picture
+  Esc      save and quit
+
+Layouts are saved to <folder>/layouts.ini; the wallpaper picks them up within a few seconds.
+usage: depthclock-edit [FOLDER]   (default ~/Pictures/DepthClock)"""
+import os, sys
+from pathlib import Path
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickView
+
+if "-h" in sys.argv or "--help" in sys.argv:
+    sys.exit(__doc__)
+folder = Path(sys.argv[1] if len(sys.argv) > 1 else "~/Pictures/DepthClock").expanduser().resolve()
+app = QGuiApplication(sys.argv[:1])
+app.setOrganizationName("depthclock"); app.setApplicationName("depthclock")
+view = QQuickView()
+view.setTitle("Depth Clock layout")
+view.setResizeMode(QQuickView.SizeRootObjectToView)
+view.setInitialProperties({"folderPath": str(folder), "editing": True, "showIndex": 0,
+                           "weather": {"temp": 28, "low": 18, "code": 2, "isDay": True}})
+view.setSource(QUrl.fromLocalFile(str(Path(__file__).resolve().parent.parent / "package/contents/ui/Scene.qml")))
+if view.status() != QQuickView.Status.Ready:
+    for e in view.errors():
+        print(e.toString(), file=sys.stderr)
+    sys.exit(1)
+view.rootObject().quitRequested.connect(app.quit)
+if os.environ.get("DEPTHCLOCK_SELFTEST"):      # load, report, exit: used to check the scene compiles
+    from PySide6.QtCore import QTimer
+    QTimer.singleShot(1500, lambda: (print("ok, pictures:", view.rootObject().property("pictureCount")), app.quit()))
+    view.resize(1500, 1000); view.show()
+else:
+    view.showFullScreen()
+sys.exit(app.exec())

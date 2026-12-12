@@ -1,0 +1,124 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11,<3.14"
+# dependencies = ["onnxruntime", "numpy", "pillow", "opencv-contrib-python-headless"]
+# ///
+"""depthcut: split a wallpaper into background + foreground cut-out for the Depth Clock wallpaper.
+
+For each IMAGE writes, into the output folder:
+  <name>~<N>.jpg      the wallpaper, resized to at most --width
+  <name>~<N>.fg.png   the same picture with everything far away (sky) made transparent
+N is where the skyline sits (percent from the top); the plugin hangs the clock on it.
+
+The Depth Clock plugin draws <name>.jpg, then the clock, then <name>.fg.png on top,
+so the clock appears to sit behind mountains, trees, buildings.
+"""
+import argparse, sys, urllib.request
+from pathlib import Path
+import numpy as np, cv2, onnxruntime as ort
+from PIL import Image
+
+MODEL = Path.home() / ".cache/depthclock/model.onnx"
+MODEL_URL = "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx"
+
+
+def depth_map(sess, rgb, long_side):
+    h, w = rgb.shape[:2]
+    s = long_side / max(h, w)
+    nh, nw = max(14, round(h * s / 14) * 14), max(14, round(w * s / 14) * 14)
+    x = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+    x = (x - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]
+    x = x.transpose(2, 0, 1)[None].astype(np.float32)
+    d = sess.run(None, {sess.get_inputs()[0].name: x})[0].squeeze()
+    d = (d - d.min()) / (np.ptp(d) + 1e-9)          # 0 = farthest, 1 = nearest
+    return cv2.resize(d, (w, h), interpolation=cv2.INTER_CUBIC)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("images", nargs="+", type=Path)
+    ap.add_argument("-o", "--out", type=Path, default=Path.home() / "Pictures/DepthClock")
+    ap.add_argument("-w", "--width", type=int, default=3840, help="max output width (default 3840)")
+    ap.add_argument("-t", "--threshold", type=float, default=None,
+                    help="0..1 depth cut; higher keeps only nearer things in front (default: auto)")
+    ap.add_argument("--res", type=int, default=1036, help="model input long side (default 1036)")
+    ap.add_argument("--debug", action="store_true", help="also write <name>.depth.png")
+    a = ap.parse_args()
+
+    if not MODEL.exists():
+        MODEL.parent.mkdir(parents=True, exist_ok=True)
+        print(f"downloading depth model to {MODEL} (99 MB, once)…", file=sys.stderr)
+        urllib.request.urlretrieve(MODEL_URL, MODEL)
+    sess = ort.InferenceSession(str(MODEL), providers=["CPUExecutionProvider"])
+    a.out.mkdir(parents=True, exist_ok=True)
+
+    for p in a.images:
+        im = Image.open(p).convert("RGB")
+        if im.width > a.width:
+            im = im.resize((a.width, round(im.height * a.width / im.width)), Image.LANCZOS)
+        rgb = np.asarray(im)
+        d = depth_map(sess, rgb, a.res)
+        stem = p.parent.parent.parent.name if p.parent.name.startswith("images") else p.stem
+        ini = a.out / "auto.ini"
+        sections, cur = {}, None
+        for line in ini.read_text().splitlines() if ini.exists() else []:
+            if line.startswith("["):
+                cur = line.strip("[]"); sections[cur] = []
+            elif cur and line.strip():
+                sections[cur].append(line)
+        # a threshold given once with -t is remembered for that picture
+        kept = [l.split("=", 1)[1] for l in sections.get(stem, []) if l.startswith("cut=")]
+        if a.threshold is None and kept:
+            a_t = float(kept[0])
+        else:
+            a_t = a.threshold
+        if a_t is None:
+            # The sky is the far end of the depth range: cut just in front of it.
+            t = float(np.clip(np.percentile(d, 5) + 0.05, 0.02, 0.35))
+        else:
+            t = a_t
+        m = np.clip((d - t) / 0.03 + 0.5, 0, 1).astype(np.float32)
+        # snap the soft, low-res edge onto real edges in the photo
+        guide = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
+        r = max(4, rgb.shape[1] // 300)
+        m = cv2.ximgproc.guidedFilter(guide, m, r, 1e-4)
+        m = np.clip((m - 0.5) * 3 + 0.5, 0, 1)
+        # highest foreground point in the middle third: the clock is hung on it.
+        # Stored in the file name (<name>~<percent from top>.jpg) so the plugin needs no sidecar.
+        w = rgb.shape[1]
+        band = m[:, int(w * 0.35):int(w * 0.65)] > 0.5
+        tops = np.where(band.any(axis=0), band.argmax(axis=0), rgb.shape[0])
+        sky = round(100 * float(np.percentile(tops, 5)) / rgb.shape[0])
+        # Colours that make the clock belong to the picture, saved to auto.ini:
+        #   tone  the colour of the farthest solid things (distant rock in haze): the date number
+        #         is painted in it, so it reads as one more far-off object
+        #   ink   text colour: a deep shade of the same hue on bright skies, warm white on dark ones
+        lin = (rgb.astype(np.float32) / 255) ** 2.2
+        lum = lin @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+        skym = m < 0.5 if (m < 0.5).mean() > 0.03 else np.arange(rgb.shape[0])[:, None] < rgb.shape[0] // 3
+        skym = np.broadcast_to(skym, lum.shape)
+        farm = (d > t) & (d < t + 0.15) & (m > 0.9)
+        if farm.mean() < 0.01:
+            farm = m > 0.9
+        sky_l = float(lum[skym].mean()) ** (1 / 2.2)
+        tone = lin[farm].mean(axis=0)
+        tone_l = float(tone @ [0.2126, 0.7152, 0.0722]) ** (1 / 2.2)
+        if abs(tone_l - sky_l) < 0.18:                # too close to the sky: push it away
+            tone = tone * 0.45 if sky_l > 0.35 else np.clip(tone * 2.2 + 0.05, 0, 1)
+        bright_sky = sky_l > 0.55
+        ink = tone * (0.12 / max(1e-4, float(tone @ [0.2126, 0.7152, 0.0722]))) * 0.25 if bright_sky else np.array([0.91, 0.88, 0.82])
+        hexc = lambda c: "".join(f"{round(255 * float(np.clip(v, 0, 1)) ** (1 / 2.2)):02x}" for v in c)
+        sections[stem] = [f"tone={hexc(tone)}", f"ink={hexc(ink)}", f"sky={sky_l:.2f}"] + ([f"cut={a_t}"] if a_t is not None else [])
+        ini.write_text("".join(f"[{k}]\n" + "\n".join(v) + "\n\n" for k, v in sections.items()))
+        for old in a.out.glob(f"{stem}~*"):
+            old.unlink()
+        im.save(a.out / f"{stem}~{sky}.jpg", quality=92)
+        Image.fromarray(np.dstack([rgb, (m * 255).astype(np.uint8)]), "RGBA").save(a.out / f"{stem}~{sky}.fg.png")
+        if a.debug:
+            Image.fromarray((d * 255).astype(np.uint8)).save(a.out / f"{stem}~{sky}.depth.png")
+        print(f"{stem}: threshold {t:.3f}, foreground {100 * m.mean():.0f}%, skyline at {sky}%, "
+              f"sky brightness {sky_l:.2f}, tone #{hexc(tone)}, ink #{hexc(ink)}")
+
+
+if __name__ == "__main__":
+    main()

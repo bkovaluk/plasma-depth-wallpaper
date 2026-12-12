@@ -1,0 +1,12 @@
+{
+    "KPackageStructure": "Plasma/Wallpaper",
+    "KPlugin": {
+        "Id": "com.depthclock.wallpaper",
+        "Name": "Depth Clock",
+        "Description": "Rotating wallpapers with the date tucked behind the landscape, plus time and weather",
+        "Icon": "preferences-desktop-wallpaper",
+        "License": "MIT",
+        "Version": "0.1"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

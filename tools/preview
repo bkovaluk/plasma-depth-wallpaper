@@ -1,0 +1,33 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11,<3.14"
+# dependencies = ["PySide6-Essentials"]
+# ///
+"""preview: render the Depth Clock scene to a PNG without touching the desktop.
+usage: preview FOLDER OUT.png [WIDTH HEIGHT]"""
+import os, sys
+from pathlib import Path
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import QUrl, QTimer
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickView
+
+folder, out = Path(sys.argv[1]).resolve(), sys.argv[2]
+w, h = (int(sys.argv[3]), int(sys.argv[4])) if len(sys.argv) > 4 else (1695, 1130)
+app = QGuiApplication(sys.argv[:1])
+app.setOrganizationName("depthclock"); app.setApplicationName("depthclock")
+view = QQuickView()
+view.setResizeMode(QQuickView.SizeRootObjectToView)
+view.setInitialProperties({"folderPath": str(folder), "showIndex": int(os.environ.get("INDEX", "-1")),
+                           "weather": {"temp": 28, "low": 18, "code": 0, "isDay": True}})
+view.setSource(QUrl.fromLocalFile(str(Path(__file__).resolve().parent.parent / "package/contents/ui/Scene.qml")))
+for e in view.errors():
+    print(e.toString(), file=sys.stderr)
+view.resize(w, h)
+view.show()
+def grab():
+    print("graphics api:", view.rendererInterface().graphicsApi(), file=sys.stderr)
+    view.grabWindow().save(out)
+    app.quit()
+QTimer.singleShot(3500, grab)
+app.exec()
