@@ -8,10 +8,8 @@
     <entry name="Folder" type="String"><default></default></entry>
     <entry name="IntervalMinutes" type="Int"><default>15</default></entry>
     <entry name="City" type="String"><default></default></entry>
-    <entry name="Fahrenheit" type="Bool"><default>true</default></entry>
-    <entry name="Use24h" type="Bool"><default>false</default></entry>
-    <entry name="NumberColor" type="Color"><default>#1c1a26</default></entry>
-    <entry name="SizePercent" type="Int"><default>30</default></entry>
-    <entry name="OffsetPercent" type="Int"><default>0</default></entry>
+    <entry name="Motion" type="Bool"><default>true</default></entry>
+    <entry name="WeatherFx" type="Bool"><default>true</default></entry>
+    <entry name="DayNight" type="Bool"><default>true</default></entry>
   </group>
 </kcfg>

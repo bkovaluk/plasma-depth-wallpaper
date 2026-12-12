@@ -2,8 +2,8 @@
     "KPackageStructure": "Plasma/Wallpaper",
     "KPlugin": {
         "Id": "com.depthclock.wallpaper",
-        "Name": "Depth Clock",
-        "Description": "Rotating wallpapers with the date tucked behind the landscape, plus time and weather",
+        "Name": "Depth",
+        "Description": "Rotating pictures split into drifting depth layers, with live weather and day/night light between them",
         "Icon": "preferences-desktop-wallpaper",
         "License": "MIT",
         "Version": "0.1"

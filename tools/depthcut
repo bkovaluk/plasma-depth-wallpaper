@@ -3,15 +3,14 @@
 # requires-python = ">=3.11,<3.14"
 # dependencies = ["onnxruntime", "numpy", "pillow", "opencv-contrib-python-headless"]
 # ///
-"""depthcut: split a wallpaper into background + foreground cut-out for the Depth Clock wallpaper.
+"""depthcut: split a wallpaper into a far layer and a near layer for the Depth wallpaper.
 
 For each IMAGE writes, into the output folder:
-  <name>~<N>.jpg      the wallpaper, resized to at most --width
-  <name>~<N>.fg.png   the same picture with everything far away (sky) made transparent
-N is where the skyline sits (percent from the top); the plugin hangs the clock on it.
-
-The Depth Clock plugin draws <name>.jpg, then the clock, then <name>.fg.png on top,
-so the clock appears to sit behind mountains, trees, buildings.
+  <name>~<N>.jpg       the picture, resized to at most --width
+  <name>~<N>.sky.jpg   far layer: the same picture with the foreground's rim painted out
+  <name>~<N>.fg.png    near layer: the picture with everything far away (sky) transparent
+N is where the skyline sits (percent from the top). Colours the plugin needs go to auto.ini.
+A threshold given with -t is remembered for that picture.
 """
 import argparse, sys, urllib.request
 from pathlib import Path
@@ -89,35 +88,38 @@ def main():
         band = m[:, int(w * 0.35):int(w * 0.65)] > 0.5
         tops = np.where(band.any(axis=0), band.argmax(axis=0), rgb.shape[0])
         sky = round(100 * float(np.percentile(tops, 5)) / rgb.shape[0])
-        # Colours that make the clock belong to the picture, saved to auto.ini:
-        #   tone  the colour of the farthest solid things (distant rock in haze): the date number
-        #         is painted in it, so it reads as one more far-off object
-        #   ink   text colour: a deep shade of the same hue on bright skies, warm white on dark ones
+        # Far layer: the picture with the foreground's rim painted out, so the sky can slide
+        # behind the cut-out without a ghost of the landscape peeking past its edge.
+        h, w = rgb.shape[:2]
+        s = min(1.0, 1600 / w)
+        small = cv2.resize(rgb, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
+        fgm = (cv2.resize(m, (small.shape[1], small.shape[0])) > 0.1).astype(np.uint8)
+        k = max(9, small.shape[1] // 45) | 1
+        rim = cv2.dilate(fgm, np.ones((5, 5), np.uint8)) & ~cv2.erode(fgm, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+        filled = cv2.inpaint(small, rim * 255, 4, cv2.INPAINT_TELEA)
+        rim_up = cv2.GaussianBlur(cv2.resize(rim.astype(np.float32), (w, h)), (0, 0), 3)[..., None]
+        skyimg = (cv2.resize(filled, (w, h), interpolation=cv2.INTER_CUBIC) * rim_up + rgb * (1 - rim_up)).astype(np.uint8)
+
+        # Measured for the plugin (auto.ini): haze = sky colour low down, sky = sky brightness 0..1
         lin = (rgb.astype(np.float32) / 255) ** 2.2
-        lum = lin @ np.array([0.2126, 0.7152, 0.0722], np.float32)
-        skym = m < 0.5 if (m < 0.5).mean() > 0.03 else np.arange(rgb.shape[0])[:, None] < rgb.shape[0] // 3
-        skym = np.broadcast_to(skym, lum.shape)
-        farm = (d > t) & (d < t + 0.15) & (m > 0.9)
-        if farm.mean() < 0.01:
-            farm = m > 0.9
-        sky_l = float(lum[skym].mean()) ** (1 / 2.2)
-        tone = lin[farm].mean(axis=0)
-        tone_l = float(tone @ [0.2126, 0.7152, 0.0722]) ** (1 / 2.2)
-        if abs(tone_l - sky_l) < 0.18:                # too close to the sky: push it away
-            tone = tone * 0.45 if sky_l > 0.35 else np.clip(tone * 2.2 + 0.05, 0, 1)
-        bright_sky = sky_l > 0.55
-        ink = tone * (0.12 / max(1e-4, float(tone @ [0.2126, 0.7152, 0.0722]))) * 0.25 if bright_sky else np.array([0.91, 0.88, 0.82])
+        skym = m < 0.5 if (m < 0.5).mean() > 0.03 else np.broadcast_to(np.arange(h)[:, None] < h // 3, m.shape)
+        rows = np.where(skym.any(axis=1))[0]
+        low = skym & (np.arange(h)[:, None] > np.percentile(rows, 55))
+        haze = lin[low if low.any() else skym].mean(axis=0)
+        haze = haze + (float(haze.mean()) - haze) * 0.35          # a little greyer than the sky itself
+        sky_l = float((lin[skym] @ np.array([0.2126, 0.7152, 0.0722], np.float32)).mean()) ** (1 / 2.2)
         hexc = lambda c: "".join(f"{round(255 * float(np.clip(v, 0, 1)) ** (1 / 2.2)):02x}" for v in c)
-        sections[stem] = [f"tone={hexc(tone)}", f"ink={hexc(ink)}", f"sky={sky_l:.2f}"] + ([f"cut={a_t}"] if a_t is not None else [])
+        sections[stem] = [f"haze={hexc(haze)}", f"sky={sky_l:.2f}"] + ([f"cut={a_t}"] if a_t is not None else [])
         ini.write_text("".join(f"[{k}]\n" + "\n".join(v) + "\n\n" for k, v in sections.items()))
         for old in a.out.glob(f"{stem}~*"):
             old.unlink()
         im.save(a.out / f"{stem}~{sky}.jpg", quality=92)
+        Image.fromarray(skyimg).save(a.out / f"{stem}~{sky}.sky.jpg", quality=92)
         Image.fromarray(np.dstack([rgb, (m * 255).astype(np.uint8)]), "RGBA").save(a.out / f"{stem}~{sky}.fg.png")
         if a.debug:
             Image.fromarray((d * 255).astype(np.uint8)).save(a.out / f"{stem}~{sky}.depth.png")
         print(f"{stem}: threshold {t:.3f}, foreground {100 * m.mean():.0f}%, skyline at {sky}%, "
-              f"sky brightness {sky_l:.2f}, tone #{hexc(tone)}, ink #{hexc(ink)}")
+              f"sky brightness {sky_l:.2f}, haze #{hexc(haze)}")
 
 
 if __name__ == "__main__":

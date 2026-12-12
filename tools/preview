@@ -4,7 +4,7 @@
 # dependencies = ["PySide6-Essentials"]
 # ///
 """preview: render the Depth Clock scene to a PNG without touching the desktop.
-usage: preview FOLDER OUT.png [WIDTH HEIGHT]"""
+usage: [INDEX=n] [CODE=wmo-code] [HOUR=0..24] [PHASE=seconds] preview FOLDER OUT.png [WIDTH HEIGHT]"""
 import os, sys
 from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -18,8 +18,9 @@ app = QGuiApplication(sys.argv[:1])
 app.setOrganizationName("depthclock"); app.setApplicationName("depthclock")
 view = QQuickView()
 view.setResizeMode(QQuickView.SizeRootObjectToView)
-view.setInitialProperties({"folderPath": str(folder), "showIndex": int(os.environ.get("INDEX", "-1")),
-                           "weather": {"temp": 28, "low": 18, "code": 0, "isDay": True}})
+view.setInitialProperties({"folderPath": str(folder), "showIndex": int(os.environ.get("INDEX", "0")),
+                           "demoCode": int(os.environ.get("CODE", "-1")), "demoHour": float(os.environ.get("HOUR", "12")),
+                           "demoPhase": float(os.environ.get("PHASE", "24"))})
 view.setSource(QUrl.fromLocalFile(str(Path(__file__).resolve().parent.parent / "package/contents/ui/Scene.qml")))
 for e in view.errors():
     print(e.toString(), file=sys.stderr)
