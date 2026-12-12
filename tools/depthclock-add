@@ -7,7 +7,7 @@ shopt -s nullglob nocaseglob
 pics=("$in"/*.{jpg,jpeg,png,webp})
 [ ${#pics[@]} -gt 0 ] || { echo "nothing in $in"; exit 0; }
 for p in "${pics[@]}"; do
-  w=$(magick identify -format '%w' "$p[0]" 2>/dev/null || echo 0)
+  w=$(magick identify -format '%w' "${p}[0]" 2>/dev/null || echo 0)
   [ "$w" -ge 2880 ] || echo "low resolution (${w}px wide, screen is 2880): $(basename "$p")"
 done
 "$(dirname "$(readlink -f "$0")")/depthcut" -o "$dir" "${pics[@]}"
